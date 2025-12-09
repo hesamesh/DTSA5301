@@ -1,0 +1,201 @@
+---
+title: "NYPD Shooting Incident Analysis"
+author: "Hesam Eshraghi"
+date: "2024-12-09"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## Introduction
+
+This analysis examines NYPD shooting incident data from 2006 onwards to identify patterns in shooting incidents and determine whether victim demographics can predict shooting fatality.
+
+### Research Questions
+
+Which borough has the highest number of shooting incidents?
+
+How do shooting patterns vary by time of day?
+
+Can victim age, sex, and race predict whether a shooting will be fatal?
+
+### Data Description
+
+This dataset contains records of every shooting incident that occurred in New York City from 2006 through the end of the previous calendar year. The data is manually extracted quarterly and reviewed by the Office of Management Analysis and Planning before being posted on the NYPD website.
+
+Source: https://catalog.data.gov/dataset/nypd-shooting-incident-data-historic
+
+## Import Libraries
+
+```{r libraries}
+library(tidyverse)
+library(lubridate)
+```
+
+## Import Data
+
+```{r import}
+url <- "https://data.cityofnewyork.us/api/views/833y-fsy8/rows.csv"
+shootings <- read_csv(url)
+glimpse(shootings)
+```
+
+## Tidy and Transform Data
+
+```{r tidy}
+shootings_clean <- shootings %>%
+  select(INCIDENT_KEY, OCCUR_DATE, OCCUR_TIME, BORO, 
+         STATISTICAL_MURDER_FLAG, VIC_AGE_GROUP, VIC_SEX, VIC_RACE) %>%
+  mutate(
+    OCCUR_DATE = mdy(OCCUR_DATE),
+    YEAR = year(OCCUR_DATE),
+    HOUR = hour(OCCUR_TIME),
+    TIME_PERIOD = case_when(
+      HOUR >= 5 & HOUR < 12 ~ "Morning",
+      HOUR >= 12 & HOUR < 17 ~ "Afternoon",
+      HOUR >= 17 & HOUR < 21 ~ "Evening",
+      TRUE ~ "Night"
+    ),
+    BORO = factor(BORO),
+    STATISTICAL_MURDER_FLAG = factor(STATISTICAL_MURDER_FLAG),
+    VIC_AGE_GROUP = factor(VIC_AGE_GROUP),
+    VIC_SEX = factor(VIC_SEX),
+    VIC_RACE = factor(VIC_RACE)
+  )
+summary(shootings_clean)
+```
+
+## Visualization 1: Shootings by Borough
+
+```{r viz1, fig.width=10, fig.height=6}
+shootings_clean %>%
+  group_by(BORO) %>%
+  summarize(Total_Incidents = n()) %>%
+  ggplot(aes(x = reorder(BORO, -Total_Incidents), y = Total_Incidents, fill = BORO)) +
+  geom_col(show.legend = FALSE) +
+  geom_text(aes(label = Total_Incidents), vjust = -0.5, size = 4) +
+  scale_fill_brewer(palette = "Set2") +
+  theme_minimal() +
+  labs(title = "Total Shooting Incidents by NYC Borough",
+       subtitle = "Data from 2006 to present",
+       x = "Borough",
+       y = "Number of Incidents") +
+  theme(plot.title = element_text(size = 16, face = "bold"))
+```
+
+Brooklyn has the highest number of shooting incidents with 9,734 total incidents, followed by the Bronx with 6,701 incidents.
+
+## Visualization 2: Shootings by Hour of Day
+
+```{r viz2, fig.width=10, fig.height=6}
+shootings_clean %>%
+  group_by(HOUR) %>%
+  summarize(Incidents = n()) %>%
+  ggplot(aes(x = HOUR, y = Incidents)) +
+  geom_line(color = "#2E86AB", size = 1.5) +
+  geom_point(color = "#A23B72", size = 3) +
+  scale_x_continuous(breaks = seq(0, 23, 2)) +
+  theme_minimal() +
+  labs(title = "Shooting Incidents by Hour of Day",
+       subtitle = "Peak violence occurs during late night and early morning hours",
+       x = "Hour of Day (24-hour format)",
+       y = "Number of Incidents") +
+  theme(plot.title = element_text(size = 16, face = "bold"))
+```
+
+Shooting incidents peak sharply between 9 PM and 3 AM, with the highest concentration around midnight.
+
+## Visualization 3: Fatal vs Non-Fatal by Age Group
+
+```{r viz3, fig.width=10, fig.height=7}
+age_data <- shootings_clean %>%
+  filter(!is.na(VIC_AGE_GROUP), !VIC_AGE_GROUP %in% c("UNKNOWN", "1022")) %>%
+  group_by(VIC_AGE_GROUP, STATISTICAL_MURDER_FLAG) %>%
+  summarize(count = n()) %>%
+  ungroup()
+
+ggplot(age_data, aes(x = VIC_AGE_GROUP, y = count, fill = STATISTICAL_MURDER_FLAG)) +
+  geom_col(position = "dodge") +
+  scale_fill_manual(values = c("FALSE" = "#56B4E9", "TRUE" = "#E69F00"),
+                    labels = c("Non-Fatal", "Fatal")) +
+  theme_minimal() +
+  labs(title = "Shooting Outcomes by Victim Age Group",
+       subtitle = "Comparing fatal and non-fatal incidents across age categories",
+       x = "Victim Age Group",
+       y = "Number of Incidents",
+       fill = "Outcome") +
+  theme(plot.title = element_text(size = 16, face = "bold"),
+        legend.position = "bottom")
+```
+
+The 18-24 and 25-44 age groups experience the highest total number of shooting incidents.
+
+## Analysis: Logistic Regression Model
+
+```{r model}
+model <- glm(STATISTICAL_MURDER_FLAG ~ VIC_AGE_GROUP + VIC_SEX + VIC_RACE, 
+             data = shootings_clean, 
+             family = "binomial")
+summary(model)
+```
+
+```{r fatality_rates}
+fatality_by_age <- shootings_clean %>%
+  filter(!is.na(VIC_AGE_GROUP), !VIC_AGE_GROUP %in% c("UNKNOWN", "1022")) %>%
+  group_by(VIC_AGE_GROUP) %>%
+  summarize(
+    Total = n(),
+    Fatal = sum(STATISTICAL_MURDER_FLAG == "TRUE"),
+    Fatality_Rate = round(Fatal / Total * 100, 2)
+  ) %>%
+  arrange(desc(Fatality_Rate))
+print(fatality_by_age)
+```
+
+Victim age is a highly significant predictor of shooting fatality. Victims aged 65 and older have the highest fatality rate at 33.77%, while victims under 18 have a fatality rate of 12.67%.
+
+## Additional Analysis: Borough and Time Period
+
+```{r additional_analysis, fig.width=10, fig.height=7}
+borough_time <- shootings_clean %>%
+  group_by(BORO, TIME_PERIOD) %>%
+  summarize(Incidents = n()) %>%
+  ungroup() %>%
+  mutate(TIME_PERIOD = factor(TIME_PERIOD, 
+                               levels = c("Morning", "Afternoon", "Evening", "Night")))
+
+ggplot(borough_time, aes(x = BORO, y = Incidents, fill = TIME_PERIOD)) +
+  geom_col(position = "dodge") +
+  scale_fill_manual(values = c("Morning" = "#F4E04D", 
+                                "Afternoon" = "#F58A07",
+                                "Evening" = "#C73E1D",
+                                "Night" = "#1B264F")) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "bottom") +
+  labs(title = "Shooting Incidents by Borough and Time of Day",
+       subtitle = "Night incidents dominate across all boroughs",
+       x = "Borough",
+       y = "Number of Incidents",
+       fill = "Time Period")
+```
+
+Night incidents dominate across all five boroughs, with Brooklyn showing the highest night incident count.
+
+## Conclusion
+
+Shooting incidents are heavily concentrated in Brooklyn and the Bronx. Temporal patterns show that gun violence peaks between 9 PM and 3 AM across all boroughs. Victim age is the strongest demographic predictor of shooting fatality, with older victims facing substantially higher mortality risk.
+
+## Sources of Bias
+
+This dataset only includes shootings reported to the NYPD. Underreporting may occur in communities with distrust of police. The dataset contains substantial missing data for perpetrator demographics. Fatal shootings may be more consistently documented than non-fatal incidents. Data collection methods have likely evolved over the 2006-present timeframe. Borough-level analysis masks substantial within-borough variation. The logistic regression model does not account for shooting circumstances, weapon type, or time to medical care.
+
+## Resources
+
+NYPD Shooting Incident Data Historic: https://catalog.data.gov/dataset/nypd-shooting-incident-data-historic
+
+NYC Open Data Portal: https://data.cityofnewyork.us/Public-Safety/NYPD-Shooting-Incident-Data-Historic-/833y-fsy8
